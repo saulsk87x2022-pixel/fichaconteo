@@ -253,7 +253,7 @@
     /* SCANNER & QUICK SEARCH DECK */
     .scanner-deck {
       display: grid;
-      grid-template-columns: 1.2fr 1fr;
+      grid-template-columns: 1fr;
       gap: 12px;
       margin-bottom: 12px;
     }
@@ -952,29 +952,20 @@
                 <option value="merma">🗑️ Merma</option>
               </select>
               <button class="btn" id="camBtnC1" type="button" onclick="togglePhoneCameraScanner(1)" title="Escanear con cámara del teléfono">📷</button>
+              <select id="filterDeptC1" class="select" style="width:145px;" onchange="onConteoDeptGroupChange(1, 'dept')" title="Filtrar por Departamento">
+                <option value="">Todos los Dep.</option>
+              </select>
+              <select id="filterGroupC1" class="select" style="width:155px;" onchange="onConteoDeptGroupChange(1, 'group')" title="Filtrar por Grupo">
+                <option value="">Todos los Grupos</option>
+              </select>
+              <input id="filterC1" class="input" type="text" placeholder="Filtrar tabla..." style="width:135px;" oninput="scheduleConteoFilter(1)" />
               <button class="btn btn-primary" onclick="handleBarcodeScan(1)">Ir</button>
               <button class="btn btn-ghost btn-sm" onclick="clearScanner1Box(1)" title="Limpiar Cajón 1">✖</button>
             </div>
             <div id="scannerDropC1" class="live-search-dropdown"></div>
           </div>
 
-          <!-- CAJÓN 2: BUSCADOR GENERAL (CONTEO 1 + MAESTRO DATA) -->
-          <div class="deck-box">
-            <div class="deck-label">
-              <span>🔎 2. Buscador General (Conteo_1 + Maestro DATA)</span>
-              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">Para agregar SKUs del Maestro</span>
-            </div>
-            <div class="deck-row">
-              <input id="miniSearchC1" class="input" type="text" autocomplete="off" style="flex:1; min-width:190px;"
-                placeholder="Buscar en DATA para agregar a C1..."
-                oninput="scheduleMiniSearchDropdown(1)"
-                onfocus="renderMiniSearchDropdown(1)"
-                onkeydown="handleMiniSearchKey(event, 1)" />
-              <input id="filterC1" class="input" type="text" placeholder="Filtrar tabla..." style="width:140px;" oninput="scheduleConteoFilter(1)" />
-              <button class="btn btn-ghost btn-sm" onclick="clearMiniSearch(1)" title="Limpiar búsqueda">✖</button>
-            </div>
-            <div id="miniSearchDropC1" class="live-search-dropdown"></div>
-          </div>
+
         </div>
 
         <div class="table-wrap" id="tableWrapC1">
@@ -1049,29 +1040,20 @@
                 <option value="merma">🗑️ Merma</option>
               </select>
               <button class="btn" id="camBtnC2" type="button" onclick="togglePhoneCameraScanner(2)" title="Escanear con cámara del teléfono">📷</button>
+              <select id="filterDeptC2" class="select" style="width:145px;" onchange="onConteoDeptGroupChange(2, 'dept')" title="Filtrar por Departamento">
+                <option value="">Todos los Dep.</option>
+              </select>
+              <select id="filterGroupC2" class="select" style="width:155px;" onchange="onConteoDeptGroupChange(2, 'group')" title="Filtrar por Grupo">
+                <option value="">Todos los Grupos</option>
+              </select>
+              <input id="filterC2" class="input" type="text" placeholder="Filtrar tabla..." style="width:135px;" oninput="scheduleConteoFilter(2)" />
               <button class="btn btn-primary" onclick="handleBarcodeScan(2)">Ir</button>
               <button class="btn btn-ghost btn-sm" onclick="clearScanner1Box(2)" title="Limpiar Cajón 1">✖</button>
             </div>
             <div id="scannerDropC2" class="live-search-dropdown"></div>
           </div>
 
-          <!-- CAJÓN 2: BUSCADOR GENERAL (CONTEO 2 + MAESTRO DATA) -->
-          <div class="deck-box">
-            <div class="deck-label">
-              <span>🔎 2. Buscador General (Conteo_2 + Maestro DATA)</span>
-              <span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">Para agregar SKUs del Maestro</span>
-            </div>
-            <div class="deck-row">
-              <input id="miniSearchC2" class="input" type="text" autocomplete="off" style="flex:1; min-width:190px;"
-                placeholder="Buscar en DATA para agregar a C2..."
-                oninput="scheduleMiniSearchDropdown(2)"
-                onfocus="renderMiniSearchDropdown(2)"
-                onkeydown="handleMiniSearchKey(event, 2)" />
-              <input id="filterC2" class="input" type="text" placeholder="Filtrar tabla..." style="width:140px;" oninput="scheduleConteoFilter(2)" />
-              <button class="btn btn-ghost btn-sm" onclick="clearMiniSearch(2)" title="Limpiar búsqueda">✖</button>
-            </div>
-            <div id="miniSearchDropC2" class="live-search-dropdown"></div>
-          </div>
+
         </div>
 
         <div class="table-wrap" id="tableWrapC2">
@@ -1881,6 +1863,55 @@
       }
     }
 
+
+    function propagateAlmacenSkuToPisoYBodega(cNum, sourceRow) {
+      if (!sourceRow) return;
+      const st = normCode(sourceRow.stellar);
+      const bc = normCode(sourceRow.barcode) || '-';
+      const prod = String(sourceRow.product || '').trim();
+      const dept = String(sourceRow.dept || '').trim();
+      const grp = String(sourceRow.group || '').trim();
+      const subgrp = String(sourceRow.subgroup || '').trim();
+      if (!st && (!bc || bc === '-')) return;
+
+      const list = cNum === 1 ? state.conteo1 : state.conteo2;
+      const existing = (st && conteoIndex[cNum].byStellar.get(st))
+        || (bc && bc !== '-' && conteoIndex[cNum].byBarcode.get(bc))
+        || null;
+
+      if (existing) {
+        if (st && !normCode(existing.stellar)) existing.stellar = st;
+        if (bc && bc !== '-' && (!existing.barcode || existing.barcode === '-')) existing.barcode = bc;
+        if (prod && !existing.product) existing.product = prod;
+        if (dept && !existing.dept) existing.dept = dept;
+        if (grp && !existing.group) existing.group = grp;
+        if (subgrp && !existing.subgroup) existing.subgroup = subgrp;
+        if (!existing.ubicacion || existing.ubicacion === 'Manual') {
+          existing.ubicacion = 'Almacén / Piso / Bodega';
+        }
+        rebuildConteoIndexes(cNum);
+        return;
+      }
+
+      const clonedRow = {
+        id: uid(),
+        stellar: st,
+        barcode: bc,
+        product: prod,
+        dept: dept,
+        group: grp,
+        subgroup: subgrp,
+        almacen: 0,
+        bodega: 0,
+        piso: 0,
+        merma: 0,
+        ubicacion: 'Copiado de Almacén (Piso / Bodega)',
+        notFoundInData: Boolean(sourceRow.notFoundInData)
+      };
+      list.push(clonedRow);
+      rebuildConteoIndexes(cNum);
+    }
+
     function lookupConteoExact(cNum, rawCode) {
       const c = normCode(rawCode);
       if (!c) return null;
@@ -2229,48 +2260,52 @@
 
       const matches = [];
       const seenStellar = new Set();
+      const currentList = cNum === 1 ? state.conteo1 : state.conteo2;
+      const currentSource = cNum === 1 ? 'C1' : 'C2';
 
-      if (cNum === 1) {
-        // SOLO lo que se encuentra en Conteo_1
+      for (let i = 0; i < currentList.length; i++) {
+        const r = currentList[i];
+        const st = String(r.stellar || '').toLowerCase();
+        const bc = String(r.barcode || '').toLowerCase();
+        const pr = String(r.product || '').toLowerCase();
+        if (st.includes(q) || bc.includes(q) || pr.includes(q)) {
+          const score = (st === q || bc === q) ? 0 : (st.startsWith(q) || bc.startsWith(q) || pr.startsWith(q) ? 1 : 2);
+          matches.push({ source: currentSource, item: r, score });
+          if (r.stellar) seenStellar.add(normCode(r.stellar));
+          if (matches.length >= 60) break;
+        }
+      }
+
+      if (cNum === 2 && matches.length < 40) {
         for (let i = 0; i < state.conteo1.length; i++) {
           const r = state.conteo1[i];
+          const stKey = normCode(r.stellar);
+          if (stKey && seenStellar.has(stKey)) continue;
           const st = String(r.stellar || '').toLowerCase();
           const bc = String(r.barcode || '').toLowerCase();
           const pr = String(r.product || '').toLowerCase();
           if (st.includes(q) || bc.includes(q) || pr.includes(q)) {
             const score = (st === q || bc === q) ? 0 : (st.startsWith(q) || bc.startsWith(q) || pr.startsWith(q) ? 1 : 2);
-            matches.push({ source: 'C1', item: r, score });
+            matches.push({ source: 'C1_FOR_C2', item: r, score });
+            if (stKey) seenStellar.add(stKey);
             if (matches.length >= 60) break;
           }
         }
-      } else {
-        // En Conteo_2: SOLO lo que se encuentra en Conteo_2 o en Conteo_1
-        for (let i = 0; i < state.conteo2.length; i++) {
-          const r = state.conteo2[i];
-          const st = String(r.stellar || '').toLowerCase();
-          const bc = String(r.barcode || '').toLowerCase();
-          const pr = String(r.product || '').toLowerCase();
+      }
+
+      if (matches.length < 40) {
+        for (let i = 0; i < state.data.length; i++) {
+          const d = state.data[i];
+          const stKey = normCode(d.stellar);
+          if (stKey && seenStellar.has(stKey)) continue;
+          const st = String(d.stellar || '').toLowerCase();
+          const bc = String(d.barcode || '').toLowerCase();
+          const pr = String(d.product || '').toLowerCase();
           if (st.includes(q) || bc.includes(q) || pr.includes(q)) {
             const score = (st === q || bc === q) ? 0 : (st.startsWith(q) || bc.startsWith(q) || pr.startsWith(q) ? 1 : 2);
-            matches.push({ source: 'C2', item: r, score });
-            if (r.stellar) seenStellar.add(normCode(r.stellar));
+            matches.push({ source: 'DATA', item: d, score: score + 5 });
+            if (stKey) seenStellar.add(stKey);
             if (matches.length >= 60) break;
-          }
-        }
-        if (matches.length < 40) {
-          for (let i = 0; i < state.conteo1.length; i++) {
-            const r = state.conteo1[i];
-            const stKey = normCode(r.stellar);
-            if (stKey && seenStellar.has(stKey)) continue;
-            const st = String(r.stellar || '').toLowerCase();
-            const bc = String(r.barcode || '').toLowerCase();
-            const pr = String(r.product || '').toLowerCase();
-            if (st.includes(q) || bc.includes(q) || pr.includes(q)) {
-              const score = (st === q || bc === q) ? 0 : (st.startsWith(q) || bc.startsWith(q) || pr.startsWith(q) ? 1 : 2);
-              matches.push({ source: 'C1_FOR_C2', item: r, score });
-              if (stKey) seenStellar.add(stKey);
-              if (matches.length >= 60) break;
-            }
           }
         }
       }
@@ -2279,7 +2314,7 @@
       const topMatches = matches.slice(0, 25);
 
       if (topMatches.length === 0) {
-        drop.innerHTML = `<div style="padding:10px 12px; color:var(--danger); font-weight:600;">No está en ${cNum === 1 ? 'Conteo_1' : 'Conteo_2 / Conteo_1'} para "${escapeHtml(q)}"</div>`;
+        drop.innerHTML = `<div style="padding:10px 12px; color:var(--danger); font-weight:600;">No se encontró "${escapeHtml(q)}" en Conteo_${cNum} ni en la DATA maestra</div>`;
         drop.classList.add('open');
         return;
       }
@@ -2287,9 +2322,12 @@
       drop.innerHTML = topMatches.map((m, idx) => {
         const it = m.item;
         const rowTot = +(numVal(it.almacen) + numVal(it.bodega) + numVal(it.piso) + numVal(it.merma)).toFixed(4);
-        const badge = m.source === 'C1_FOR_C2'
-          ? `<span class="badge badge-info">En Conteo_1 (Pasar a C2)</span>`
-          : `<span class="badge badge-ok">Total C${cNum}: ${fmtNum(rowTot)}</span>`;
+        let badge = `<span class="badge badge-ok">Total C${cNum}: ${fmtNum(rowTot)}</span>`;
+        if (m.source === 'C1_FOR_C2') {
+          badge = `<span class="badge badge-info">En Conteo_1 (Pasar a C2)</span>`;
+        } else if (m.source === 'DATA') {
+          badge = `<span class="badge badge-purple">+ Desde DATA Maestra</span>`;
+        }
         return `
           <div class="ls-item ${idx === 0 ? 'active' : ''}"
             data-source="${m.source}"
@@ -2375,6 +2413,32 @@
 
       if (source === 'C1' || source === 'C2') {
         targetRow = conteoIndex[cNum].byId.get(rowId) || conteoIndex[cNum].byStellar.get(normCode(stellar));
+      } else if (source === 'DATA') {
+        targetRow = conteoIndex[cNum].byStellar.get(normCode(stellar));
+        if (!targetRow) {
+          const master = lookupMaster(stellar);
+          if (master) {
+            const list = cNum === 1 ? state.conteo1 : state.conteo2;
+            targetRow = {
+              id: uid(),
+              stellar: normCode(master.stellar),
+              barcode: master.barcode || '-',
+              product: master.product || '',
+              dept: master.dept || '',
+              group: master.group || '',
+              subgroup: master.subgroup || '',
+              almacen: 0,
+              bodega: 0,
+              piso: 0,
+              merma: 0,
+              ubicacion: 'Desde DATA Maestra'
+            };
+            list.unshift(targetRow);
+            rebuildConteoIndexes(cNum);
+            addLog(`Conteo_${cNum}`, 'ALTA DESDE DATA EN CAJA 1', targetRow, targetLoc, 0, 0, 0, 'Agregado desde DATA maestra en Caja 1');
+            saveStateNow();
+          }
+        }
       } else if (source === 'C1_FOR_C2') {
         targetRow = conteoIndex[2].byStellar.get(normCode(stellar));
         if (!targetRow) {
@@ -2404,6 +2468,10 @@
 
       clearScanner1Box(cNum);
       if (targetRow) {
+        if (targetLoc === 'almacen') {
+          propagateAlmacenSkuToPisoYBodega(cNum, targetRow);
+          saveStateNow();
+        }
         focusAndHighlightConteoRow(cNum, targetRow.id, targetLoc);
         toast(`📍 ${targetRow.product} — Ingresa cantidad y presiona Enter`, 'info');
       }
@@ -2499,26 +2567,78 @@
         }
 
         if (!row2) {
-          scanInput.value = '';
-          openNotInGroupModal(2, rawCode);
-          return;
+          const master2 = lookupMaster(rawCode);
+          if (master2) {
+            row2 = {
+              id: uid(),
+              stellar: normCode(master2.stellar),
+              barcode: master2.barcode || rawCode,
+              product: master2.product || '',
+              dept: master2.dept || '',
+              group: master2.group || '',
+              subgroup: master2.subgroup || '',
+              almacen: 0,
+              bodega: 0,
+              piso: 0,
+              merma: 0,
+              ubicacion: 'Desde DATA Maestra'
+            };
+            state.conteo2.unshift(row2);
+            rebuildConteoIndexes(2);
+            addLog('Conteo_2', 'ALTA DESDE DATA ESCANER', row2, targetLoc, 0, 0, 0, `Escaneado desde DATA: ${rawCode}`);
+            saveStateNow();
+          } else {
+            scanInput.value = '';
+            openNotInGroupModal(2, rawCode);
+            return;
+          }
         }
 
         scanInput.value = '';
+        if (targetLoc === 'almacen') {
+          propagateAlmacenSkuToPisoYBodega(2, row2);
+          saveStateNow();
+        }
         focusAndHighlightConteoRow(2, row2.id, targetLoc);
         toast(`📍 ${row2.product} — Ingresa cantidad y Enter`, 'info');
         return;
       }
 
-      // CONTEO_1: BÚSQUEDA O(1)
-      const row = lookupConteoExact(1, rawCode);
+      // CONTEO_1: BÚSQUEDA O(1) + DATA MAESTRA
+      let row = lookupConteoExact(1, rawCode);
       if (!row) {
-        scanInput.value = '';
-        openNotInGroupModal(1, rawCode);
-        return;
+        const master1 = lookupMaster(rawCode);
+        if (master1) {
+          row = {
+            id: uid(),
+            stellar: normCode(master1.stellar),
+            barcode: master1.barcode || rawCode,
+            product: master1.product || '',
+            dept: master1.dept || '',
+            group: master1.group || '',
+            subgroup: master1.subgroup || '',
+            almacen: 0,
+            bodega: 0,
+            piso: 0,
+            merma: 0,
+            ubicacion: 'Desde DATA Maestra'
+          };
+          state.conteo1.unshift(row);
+          rebuildConteoIndexes(1);
+          addLog('Conteo_1', 'ALTA DESDE DATA ESCANER', row, targetLoc, 0, 0, 0, `Escaneado desde DATA: ${rawCode}`);
+          saveStateNow();
+        } else {
+          scanInput.value = '';
+          openNotInGroupModal(1, rawCode);
+          return;
+        }
       }
 
       scanInput.value = '';
+      if (targetLoc === 'almacen') {
+        propagateAlmacenSkuToPisoYBodega(1, row);
+        saveStateNow();
+      }
       focusAndHighlightConteoRow(1, row.id, targetLoc);
       toast(`📍 ${row.product} — Ingresa cantidad y Enter`, 'info');
     }
@@ -2669,6 +2789,10 @@
 
       clearMiniSearch(cNum);
       if (targetRow) {
+        if (targetLoc === 'almacen') {
+          propagateAlmacenSkuToPisoYBodega(cNum, targetRow);
+          saveStateNow();
+        }
         focusAndHighlightConteoRow(cNum, targetRow.id, targetLoc);
       }
     }
@@ -2967,20 +3091,69 @@
       return false;
     }
 
+    function syncConteoDeptGroupOptions(cNum) {
+      const list = cNum === 1 ? state.conteo1 : state.conteo2;
+      const selDept = document.getElementById(`filterDeptC${cNum}`);
+      const selGroup = document.getElementById(`filterGroupC${cNum}`);
+      if (!selDept || !selGroup) return;
+
+      const prevDept = selDept.value;
+      const prevGroup = selGroup.value;
+
+      const depts = new Set();
+      const groups = new Set();
+
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        const d = String(r.dept || '').trim();
+        const g = String(r.group || '').trim();
+        if (d) depts.add(d);
+        if (g && (!prevDept || d === prevDept)) groups.add(g);
+      }
+
+      const sortedDepts = Array.from(depts).sort((a, b) => a.localeCompare(b, 'es'));
+      const sortedGroups = Array.from(groups).sort((a, b) => a.localeCompare(b, 'es'));
+
+      selDept.innerHTML = '<option value="">Todos los Dep.</option>' +
+        sortedDepts.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join('');
+      selDept.value = sortedDepts.includes(prevDept) ? prevDept : '';
+
+      selGroup.innerHTML = '<option value="">Todos los Grupos</option>' +
+        sortedGroups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join('');
+      selGroup.value = sortedGroups.includes(prevGroup) ? prevGroup : '';
+    }
+
+    function onConteoDeptGroupChange(cNum, changedKind) {
+      if (changedKind === 'dept') {
+        const selGroup = document.getElementById(`filterGroupC${cNum}`);
+        if (selGroup) selGroup.value = '';
+      }
+      syncConteoDeptGroupOptions(cNum);
+      conteoPage[cNum] = 1;
+      renderConteoTable(cNum);
+    }
+
     function renderConteoTable(cNum) {
       const list = cNum === 1 ? state.conteo1 : state.conteo2;
+      syncConteoDeptGroupOptions(cNum);
+      const fDept = document.getElementById(`filterDeptC${cNum}`)?.value || '';
+      const fGroup = document.getElementById(`filterGroupC${cNum}`)?.value || '';
       const q = (document.getElementById(`filterC${cNum}`)?.value || '').trim().toLowerCase();
       const tbody = document.getElementById(`tbody-c${cNum}`);
       const pagBox = document.getElementById(`pag-c${cNum}`);
       const { dominantGroup, dominantDept } = getDominantGroupAndDept(list);
 
-      const filtered = q
-        ? list.filter(r =>
-            String(r.stellar).toLowerCase().includes(q) ||
-            String(r.barcode).toLowerCase().includes(q) ||
-            String(r.product).toLowerCase().includes(q) ||
-            String(r.group).toLowerCase().includes(q)
-          )
+      const filtered = (fDept || fGroup || q)
+        ? list.filter(r => {
+            if (fDept && String(r.dept || '').trim() !== fDept) return false;
+            if (fGroup && String(r.group || '').trim() !== fGroup) return false;
+            if (!q) return true;
+            return String(r.stellar).toLowerCase().includes(q) ||
+              String(r.barcode).toLowerCase().includes(q) ||
+              String(r.product).toLowerCase().includes(q) ||
+              String(r.dept).toLowerCase().includes(q) ||
+              String(r.group).toLowerCase().includes(q);
+          })
         : list;
 
       if (filtered.length === 0) {
@@ -3149,10 +3322,13 @@
       const totCell = document.getElementById(`tot-${cNum}-${rowId}`);
       if (totCell) totCell.textContent = fmtNum(newTotal);
 
+      if (locKey === 'almacen') {
+        propagateAlmacenSkuToPisoYBodega(cNum, row);
+      }
       const locLabels = { almacen: 'Almacen', bodega: 'Bodega', piso: 'Piso de Vta.', merma: 'Merma' };
       const signStr = delta > 0 ? `+${delta}` : `${delta}`;
       addLog(`Conteo_${cNum}`, 'CONTEO REGISTRADO', row, locLabels[locKey], prevTotal, signStr, newTotal, `${locLabels[locKey]}: ${base} (${signStr}) = ${nextCell}`);
-      scheduleSaveState();
+      saveStateNow();
 
       if (returnToScanner) {
         activeScannedRowId[cNum] = null;
@@ -3219,7 +3395,7 @@
       }
 
       rebuildConteoIndexes(cNum);
-      saveState();
+      saveStateNow();
       renderConteoTable(cNum);
 
       if (jumpToQty) {
@@ -3247,7 +3423,7 @@
       });
       conteoPage[cNum] = 1;
       rebuildConteoIndexes(cNum);
-      saveState();
+      saveStateNow();
       renderConteoTable(cNum);
       requestAnimationFrame(() => {
         const stInput = document.getElementById(`st-${cNum}-${newId}`);
@@ -3259,7 +3435,7 @@
       if (cNum === 1) state.conteo1 = state.conteo1.filter(r => r.id !== rowId);
       else state.conteo2 = state.conteo2.filter(r => r.id !== rowId);
       rebuildConteoIndexes(cNum);
-      saveState();
+      saveStateNow();
       renderConteoTable(cNum);
     }
 
