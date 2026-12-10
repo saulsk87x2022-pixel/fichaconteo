@@ -686,6 +686,83 @@
       color: #fff;
       border-color: var(--primary);
     }
+  
+    /* MODO TELÉFONO / PC INTERCAMBIABLE */
+    body.ui-phone .topbar {
+      padding: 8px 10px;
+      gap: 6px;
+    }
+    body.ui-phone .brand h1 {
+      font-size: 13px;
+    }
+    body.ui-phone .brand span {
+      display: none;
+    }
+    body.ui-phone .topbar-controls {
+      width: 100%;
+      overflow-x: auto;
+      flex-wrap: nowrap;
+      padding-bottom: 4px;
+    }
+    body.ui-phone .topbar-input,
+    body.ui-phone .topbar-select {
+      width: auto !important;
+      min-width: 120px;
+      flex: 0 0 auto;
+    }
+    body.ui-phone .container {
+      padding: 8px 8px 36px;
+    }
+    body.ui-phone .card {
+      padding: 10px;
+      border-radius: 8px;
+    }
+    body.ui-phone .scanner-deck {
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+    body.ui-phone .scanner-input {
+      min-width: 0;
+      width: 100%;
+      font-size: 15px;
+      padding: 10px;
+    }
+    body.ui-phone .btn {
+      min-height: 36px;
+    }
+    body.ui-phone #phoneCameraModal .modal {
+      max-width: 100%;
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+    }
+    body.ui-phone #phoneCameraModal video {
+      aspect-ratio: 3/4 !important;
+    }
+    .mode-switch-group {
+      display: inline-flex;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .mode-switch-btn {
+      background: transparent;
+      border: none;
+      color: #cbd5e1;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mode-switch-btn.active {
+      background: #2563eb;
+      color: #ffffff;
+    }
+
   </style>
 </head>
 <body>
@@ -702,6 +779,12 @@
 
     <div class="topbar-controls">
       <!-- INDICADOR GUARDADO EN TIEMPO REAL -->
+            <!-- INTERRUPTOR RÁPIDO TELÉFONO / PC -->
+      <div class="mode-switch-group" title="Cambiar entre interfaz adaptada a Teléfono o PC">
+        <button type="button" class="mode-switch-btn active" id="btnModePhone" onclick="setDeviceInterfaceMode('phone')">📱 Teléfono</button>
+        <button type="button" class="mode-switch-btn" id="btnModePc" onclick="setDeviceInterfaceMode('pc')">💻 PC</button>
+      </div>
+
       <div id="realtimeSavePill" class="save-pill" title="Todos tus conteos y ediciones se guardan automáticamente en tiempo real">
         <span class="save-dot"></span>
         <span id="realtimeSaveText">Guardado en tiempo real</span>
@@ -1710,6 +1793,8 @@
         document.getElementById('txtFileName').value = getDefaultTxtFilename();
       }
 
+      const initialUiMode = state.deviceUiMode || (window.innerWidth <= 768 ? 'phone' : 'pc');
+      setDeviceInterfaceMode(initialUiMode, false);
       applyDataTabVisibility(Boolean(state.showDataTab), false);
       applyRoleVisuals();
       rebuildDataIndexes();
@@ -4372,6 +4457,21 @@
     });
     document.getElementById('cfgUserName').addEventListener('change', () => saveStateNow());
 
+    
+    function setDeviceInterfaceMode(mode, persist = true) {
+      const m = mode === 'pc' ? 'pc' : 'phone';
+      document.body.classList.toggle('ui-phone', m === 'phone');
+      document.body.classList.toggle('ui-pc', m === 'pc');
+      const bPhone = document.getElementById('btnModePhone');
+      const bPc = document.getElementById('btnModePc');
+      if (bPhone) bPhone.classList.toggle('active', m === 'phone');
+      if (bPc) bPc.classList.toggle('active', m === 'pc');
+      if (persist) {
+        state.deviceUiMode = m;
+        saveStateNow();
+      }
+    }
+
     // Inicializar
     loadState();
   </script>
@@ -4544,7 +4644,17 @@
           setCamStatus('Escaneando código de barras...');
           startScanLoop(videoEl);
         } catch (err) {
-          setCamStatus('No se pudo abrir la cámara. Revisa el permiso o que esté en HTTPS/localhost.', true);
+          let detail = 'Revisa el permiso de cámara del navegador o el dispositivo.';
+          if (!window.isSecureContext) {
+            detail = 'La conexión no es segura (requiere HTTPS o localhost).';
+          } else if (err && err.name === 'NotAllowedError') {
+            detail = 'Permiso denegado. Habilita Cámara en los ajustes del sitio y del teléfono/PC.';
+          } else if (err && err.name === 'NotFoundError') {
+            detail = 'No se detectó ninguna cámara disponible en este dispositivo.';
+          } else if (err && err.name === 'NotReadableError') {
+            detail = 'La cámara está en uso por otra aplicación o bloqueada por el sistema.';
+          }
+          setCamStatus('No se pudo abrir la cámara. ' + detail, true);
         }
       }
 
