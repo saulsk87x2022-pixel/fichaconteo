@@ -1051,6 +1051,8 @@
             </label>
             <button class="btn btn-success" onclick="openPasteModal('DATA')">📋 Pegar desde Excel</button>
             <button class="btn" onclick="openAddDataModal()">➕ Agregar Producto Manual</button>
+            <button class="btn btn-primary" onclick="pushFullDataToCloud('REPLACE')" title="Subir todo este catálogo DATA a la hoja DATA_MAESTRO de Google Sheets">☁️ Subir DATA a Sheets</button>
+            <button class="btn" onclick="pullDataMaestroFromCloud(true)" title="Descargar catálogo desde la hoja DATA_MAESTRO de Google Sheets">⬇️ Descargar DATA</button>
             <button class="btn" onclick="relinkAllFromData()" title="Actualizar filas de Conteo 1 y 2 usando DATA">🔄 Re-vincular Conteos</button>
             <button class="btn btn-ghost" onclick="clearDataOnly()">🗑️ Vaciar DATA</button>
           </div>
@@ -1738,8 +1740,11 @@
           Estado: Listo para sincronizar en lotes cada 1.5s y leer cada 5s.
         </div>
       </div>
-      <div style="display:flex; justify-content:space-between; gap:8px; margin-top:14px;">
-        <button class="btn btn-success" onclick="pushFullLocalToCloud()">⬆️ Subir Todo mi Conteo Local a Nube</button>
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; margin-top:14px;">
+        <div style="display:flex; flex-wrap:wrap; gap:6px;">
+          <button class="btn btn-success" onclick="pushFullLocalToCloud()">⬆️ Subir Conteos a Nube</button>
+          <button class="btn btn-primary" onclick="closeModal('cloudConfigModal'); pushFullDataToCloud('REPLACE')">📦 Subir DATA_MAESTRO</button>
+        </div>
         <div style="display:flex; gap:8px;">
           <button class="btn" onclick="closeModal('cloudConfigModal')">Cancelar</button>
           <button class="btn btn-primary" onclick="saveCloudConfig()">💾 Guardar y Conectar</button>
@@ -3159,7 +3164,8 @@
       saveStateNow(true);
       renderDataTable();
       closeModal('addDataModal');
-      toast('Producto guardado en DATA y vinculado.', 'success');
+      pushSingleDataItemToCloud(item, stellar);
+      toast('Producto guardado en DATA y sincronizado con Google Sheets.', 'success');
     }
 
     function deleteDataItem(stellar) {
@@ -3167,14 +3173,16 @@
       rebuildDataIndexes();
       saveStateNow(true);
       renderDataTable();
+      deleteSingleDataItemFromCloud(stellar);
     }
 
     function clearDataOnly() {
-      if (!confirm('¿Vaciar toda la base DATA?')) return;
+      if (!confirm('¿Vaciar toda la base DATA local y en Google Sheets (DATA_MAESTRO)?')) return;
       state.data = [];
       rebuildDataIndexes();
       saveStateNow(true);
       renderDataTable();
+      clearDataMaestroInCloud();
       toast('Base DATA vaciada.', 'warn');
     }
 
@@ -3268,6 +3276,10 @@
 
       rebuildConteoIndexes(1);
       rebuildConteoIndexes(2);
+      if (propagate || editSkuContext.source === 'DATA') {
+        const dSynced = state.data.find(x => normCode(x.stellar) === newStellar);
+        if (dSynced) pushSingleDataItemToCloud(dSynced, oldStellar);
+      }
       addLog(editSkuContext.source, 'EDICION INFO SKU', { stellar: newStellar, barcode: newBarcode, product: newProduct }, '', '', '', '', 'Corrección manual de datos del producto');
       saveStateNow(true);
       renderAll();
@@ -4424,21 +4436,31 @@
         const existingMap = new Map(state.data.map((d, i) => [normCode(d.stellar), i]));
         let count = 0;
 
+        let idxSt = 0, idxBc = 1, idxPr = 2, idxDp = 3, idxGr = 4, idxSb = 5;
+        if (hasHeader) {
+          const fSt = r0.findIndex(h => h.includes('stellar'));
+          const fBc = r0.findIndex(h => h.includes('barra'));
+          const fPr = r0.findIndex(h => h.includes('prod') || h.includes('desc'));
+          const fDp = r0.findIndex(h => h.includes('dep'));
+          const fGr = r0.findIndex(h => h === 'grupo' || (h.includes('grupo') && !h.includes('sub')));
+          const fSb = r0.findIndex(h => h.includes('sub'));
+          if (fSt >= 0) idxSt = fSt;
+          if (fBc >= 0) idxBc = fBc;
+          if (fPr >= 0) idxPr = fPr;
+          if (fDp >= 0) idxDp = fDp;
+          if (fGr >= 0) idxGr = fGr;
+          if (fSb >= 0) idxSb = fSb;
+        }
+
         for (let i = startIdx; i < matrix.length; i++) {
           const r = matrix[i];
           if (!r || r.length < 2) continue;
-          let stellar = normCode(r[0]);
-          let barcode = normCode(r[1]) || '-';
-          let product = String(r[2] || '').trim();
-          let dept = String(r[3] || '').trim();
-          let group = String(r[4] || '').trim();
-          let subgroup = String(r[5] || '').trim();
-
-          if (hasHeader && r0[0].includes('barra') && r0[2]?.includes('stellar')) {
-            barcode = normCode(r[0]) || '-';
-            product = String(r[1] || '').trim();
-            stellar = normCode(r[2]);
-          }
+          let stellar = normCode(r[idxSt]);
+          let barcode = normCode(r[idxBc]) || '-';
+          let product = String(r[idxPr] || '').trim();
+          let dept = String(r[idxDp] || '').trim();
+          let group = String(r[idxGr] || '').trim();
+          let subgroup = idxSb < r.length ? String(r[idxSb] || '').trim() : '';
 
           if (!stellar && !product) continue;
           const obj = { stellar, barcode, product, dept, group, subgroup };
@@ -4455,6 +4477,9 @@
         saveStateNow(true);
         renderDataTable();
         toast(`Se cargaron/actualizaron ${count.toLocaleString('es-VE')} productos en DATA.`, 'success');
+        if (cloudEnabled && cloudUrl && count > 0) {
+          pushFullDataToCloud(mode === 'MERGE' ? 'MERGE' : 'REPLACE');
+        }
       }
       else if (target === 'C1' || target === 'C2') {
         const cNum = target === 'C1' ? 1 : 2;
@@ -4915,7 +4940,9 @@
     let cloudFlushTimer = null;
     let isCloudPulling = false;
     let isCloudPushing = false;
+    let isSyncingDataCloud = false;
     let lastRemoteSignature = '';
+    let localDataSig = localStorage.getItem('stellar_data_sig') || '';
 
     function locFrontendToCloud(locKey) {
       return locKey === 'piso' ? 'piso_venta' : locKey;
@@ -5264,6 +5291,166 @@
       }
     }
 
+    async function pushFullDataToCloud(syncMode = 'REPLACE') {
+      if (!cloudEnabled || !cloudUrl) {
+        toast('Activa primero la conexión con Google Sheets.', 'warn');
+        return;
+      }
+      if (isSyncingDataCloud) {
+        toast('Ya hay una sincronización de DATA_MAESTRO en curso...', 'info');
+        return;
+      }
+      if (!Array.isArray(state.data) || state.data.length === 0) {
+        toast('La base DATA local está vacía.', 'warn');
+        return;
+      }
+
+      isSyncingDataCloud = true;
+      const CHUNK_SIZE = 1500;
+      const total = state.data.length;
+      const totalChunks = Math.ceil(total / CHUNK_SIZE);
+      const userLabel = `${deviceTag} (${document.getElementById('cfgUserName')?.value.trim() || 'Auditor'})`;
+
+      try {
+        for (let c = 0; c < totalChunks; c++) {
+          const slice = state.data.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+          const isFirst = (c === 0);
+          const isLast = (c === totalChunks - 1);
+          setCloudPill('syncing', `Subiendo DATA (${Math.min((c + 1) * CHUNK_SIZE, total)}/${total})...`);
+
+          const resp = await fetch(cloudUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'sync_data_batch',
+              clear_first: isFirst && syncMode === 'REPLACE',
+              mode: syncMode,
+              is_last: isLast,
+              equipo: userLabel,
+              items: slice
+            })
+          });
+          const res = await resp.json();
+          if (!res || !res.ok) {
+            throw new Error(res?.error || 'Error subiendo lote DATA_MAESTRO');
+          }
+          if (isLast && res.data_version) {
+            const firstSt = state.data[0]?.stellar || state.data[0]?.barcode || '';
+            const lastSt = state.data[total - 1]?.stellar || state.data[total - 1]?.barcode || '';
+            localDataSig = `${res.data_version}_${res.data_count}_${firstSt}|${lastSt}`;
+            localStorage.setItem('stellar_data_sig', localDataSig);
+          }
+        }
+        setCloudPill('ok', `DATA_MAESTRO OK (${total.toLocaleString('es-VE')})`);
+        toast(`☁️ Base DATA_MAESTRO (${total.toLocaleString('es-VE')} productos) guardada en Google Sheets.`, 'success');
+      } catch (err) {
+        setCloudPill('error', 'Error subiendo DATA');
+        toast('Error al subir DATA_MAESTRO a Google Sheets: ' + err.message, 'error');
+      } finally {
+        isSyncingDataCloud = false;
+      }
+    }
+
+    async function pushSingleDataItemToCloud(item, oldStellar) {
+      if (!cloudEnabled || !cloudUrl || !item) return;
+      const userLabel = `${deviceTag} (${document.getElementById('cfgUserName')?.value.trim() || 'Auditor'})`;
+      try {
+        const resp = await fetch(cloudUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'upsert_data_item',
+            old_stellar: oldStellar || item.stellar,
+            equipo: userLabel,
+            item
+          })
+        });
+        const res = await resp.json();
+        if (res && res.ok && res.data_version) {
+          const total = state.data.length;
+          const firstSt = state.data[0]?.stellar || state.data[0]?.barcode || '';
+          const lastSt = state.data[total - 1]?.stellar || state.data[total - 1]?.barcode || '';
+          localDataSig = `${res.data_version}_${res.data_count}_${firstSt}|${lastSt}`;
+          localStorage.setItem('stellar_data_sig', localDataSig);
+        }
+      } catch (e) {}
+    }
+
+    async function deleteSingleDataItemFromCloud(stellar) {
+      if (!cloudEnabled || !cloudUrl || !stellar) return;
+      try {
+        await fetch(cloudUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'delete_data_item',
+            stellar
+          })
+        });
+      } catch (e) {}
+    }
+
+    async function clearDataMaestroInCloud() {
+      if (!cloudEnabled || !cloudUrl) return;
+      const userLabel = `${deviceTag} (${document.getElementById('cfgUserName')?.value.trim() || 'Auditor'})`;
+      try {
+        const resp = await fetch(cloudUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'clear_data',
+            equipo: userLabel
+          })
+        });
+        const res = await resp.json();
+        if (res && res.ok && res.data_version) {
+          localDataSig = `${res.data_version}_0_`;
+          localStorage.setItem('stellar_data_sig', localDataSig);
+        }
+      } catch (e) {}
+    }
+
+    async function pullDataMaestroFromCloud(notifyUser = true) {
+      if (!cloudEnabled || !cloudUrl || isSyncingDataCloud) return;
+      isSyncingDataCloud = true;
+      setCloudPill('syncing', 'Descargando DATA_MAESTRO...');
+      try {
+        const resp = await fetch(`${cloudUrl}?include_data=1&t=${Date.now()}`, {
+          method: 'GET',
+          cache: 'no-store'
+        });
+        const data = await resp.json();
+        if (data && data.ok && Array.isArray(data.data_items)) {
+          state.data = data.data_items.map(d => ({
+            stellar: normCode(d.stellar),
+            barcode: normCode(d.barcode) || '-',
+            product: String(d.product || '').trim(),
+            dept: String(d.dept || '').trim(),
+            group: String(d.group || '').trim(),
+            subgroup: String(d.subgroup || '').trim()
+          }));
+          if (data.data_sig) {
+            localDataSig = String(data.data_sig);
+            localStorage.setItem('stellar_data_sig', localDataSig);
+          }
+          rebuildDataIndexes();
+          relinkAllFromData(true);
+          saveStateNow(true);
+          if (document.getElementById('tab-data')?.classList.contains('active')) {
+            renderDataTable();
+          }
+          setCloudPill('ok', `DATA_MAESTRO (${state.data.length.toLocaleString('es-VE')})`);
+          if (notifyUser) {
+            toast(`☁️ Catálogo DATA_MAESTRO sincronizado (${state.data.length.toLocaleString('es-VE')} productos).`, 'success');
+          }
+        }
+      } catch (err) {
+        if (notifyUser) toast('No se pudo descargar DATA_MAESTRO desde la nube.', 'error');
+      } finally {
+        isSyncingDataCloud = false;
+      }
+    }
+
     async function pullFromGoogleSheets(forceManual = false) {
       if (!cloudEnabled || !cloudUrl) return;
       if (!forceManual && document.hidden) return;
@@ -5287,14 +5474,20 @@
               mergeRemoteItemsIntoLocal(data.items);
             }
           }
-          if (!isCloudPushing && cloudOutgoingQueue.size === 0) {
+          // Sincronización automática de DATA_MAESTRO si cambió en Google Sheets o si este equipo aún no tiene DATA
+          const remoteDataCount = Number(data.data_count) || 0;
+          const remoteDataSig = String(data.data_sig || '');
+          if (remoteDataCount > 0 && !isSyncingDataCloud && (remoteDataSig !== localDataSig || state.data.length === 0)) {
+            pullDataMaestroFromCloud(state.data.length === 0);
+          }
+          if (!isCloudPushing && !isSyncingDataCloud && cloudOutgoingQueue.size === 0) {
             const now = new Date();
             const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
             setCloudPill('ok', `Nube 5s • ${ts}`);
           }
         }
       } catch (err) {
-        if (!isCloudPushing) {
+        if (!isCloudPushing && !isSyncingDataCloud) {
           setCloudPill('error', 'Sin conexión nube');
         }
       } finally {
