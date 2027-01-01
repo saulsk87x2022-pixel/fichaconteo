@@ -51,6 +51,33 @@
     })();
   </script><script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-analytics-compat.js"></script>
+<script>
+  const firebaseConfig = {
+    apiKey: "AIzaSyCD03Sius3R6AQZotb_udywHA8EOEDZx8E",
+    authDomain: "inventario-f4c36.firebaseapp.com",
+    projectId: "inventario-f4c36",
+    storageBucket: "inventario-f4c36.firebasestorage.app",
+    messagingSenderId: "1075142911453",
+    appId: "1:1075142911453:web:a350e5a20cfd327250c234",
+    measurementId: "G-DS4Q2CP7HP"
+  };
+
+  let fsDb = null;
+  let fsReady = false;
+  try {
+    firebase.initializeApp(firebaseConfig);
+    if (typeof firebase.analytics === 'function') {
+      try { firebase.analytics(); } catch (ae) {}
+    }
+    fsDb = firebase.firestore();
+    fsReady = true;
+  } catch (fe) {
+    console.warn('Error inicializando Firebase Firestore:', fe);
+  }
+</script>
   <style>
     :root {
       --bg: #eef3f9;
@@ -2449,20 +2476,6 @@
           <span class="tile-badge-3d" style="background:#fef3c7;color:#92400e;">TXT • Latin-1 / UTF-8</span>
         </button>
 
-        <!-- Exportar TSV para Google Sheets -->
-        <button type="button" class="tile-3d" onclick="exportTSVForSheets();">
-          <div class="tile-icon-3d" style="background:linear-gradient(145deg,#dcfce7 0%,#86efac 100%);">
-            <svg viewBox="0 0 48 48" fill="none">
-              <rect x="8" y="8" width="32" height="32" rx="6" fill="#15803d"></rect>
-              <rect x="12" y="12" width="24" height="24" rx="3" fill="#ffffff"></rect>
-              <path d="M12 19h24M12 26h24M21 12v24" stroke="#86efac" stroke-width="2"></path>
-              <text x="30" y="33" text-anchor="middle" font-size="6.4" font-weight="900" fill="#15803d" font-family="Segoe UI,sans-serif">TSV</text>
-            </svg>
-          </div>
-          <div class="tile-title-3d">Exportar TSV (Google Sheets)</div>
-          <div class="tile-desc-3d">Copia al portapapeles (y descarga respaldo <code>.tsv</code>) la tabla sincronizada lista para pegar en Google Sheets con Ctrl+V.</div>
-          <span class="tile-badge-3d" style="background:#dcfce7;color:#166534;">Copiar a Sheets</span>
-        </button>
       </div>
 
       <div class="import-diag-box">
@@ -3349,11 +3362,117 @@
       currentSavedAt = Number(snap.savedAt) || Date.now();
     }
 
+
+    // ===== FIREBASE FIRESTORE SYNC LAYER =====
+    const FS_COL_INV = 'inventario';
+    const FS_COL_INC = 'incidencias';
+    const FS_COL_META = 'meta';
+    const FS_DOC_CONFIG = 'config';
+    let fsSyncInFlight = false;
+    let fsPendingSnapshot = null;
+
+    function fsDocId(val, fallbackPrefix = 'item_') {
+      const s = String(val ?? '').trim();
+      if (!s) return fallbackPrefix + Math.random().toString(36).slice(2, 10);
+      return s.replace(/[\/\\.#$\[\]]/g, '_').slice(0, 140);
+    }
+
+    async function loadSnapshotFromFirestore() {
+      if (!fsReady || !fsDb) return null;
+      try {
+        const metaDoc = await fsDb.collection(FS_COL_META).doc(FS_DOC_CONFIG).get();
+        const invSnap = await fsDb.collection(FS_COL_INV).get();
+        const incSnap = await fsDb.collection(FS_COL_INC).get();
+        const meta = metaDoc.exists ? (metaDoc.data() || {}) : {};
+        const inv = invSnap.docs.map(d => {
+          const item = d.data() || {};
+          const norm = normalizeStellarHierarchy(item.dep, item.grupo);
+          return { ...item, dep: norm.dep, grupo: norm.grupo };
+        });
+        const inc = incSnap.docs.map(d => d.data() || {});
+        if (!metaDoc.exists && inv.length === 0 && inc.length === 0) return null;
+        return {
+          version: 'v5_firestore',
+          savedAt: Number(meta.savedAt) || 0,
+          inventory: inv,
+          incidents: inc,
+          loadedConsolidadoFiles: Array.isArray(meta.loadedConsolidadoFiles) ? meta.loadedConsolidadoFiles : [],
+          lastImportSummary: meta.lastImportSummary || null,
+          theoreticalMeta: meta.theoreticalMeta || { source: 'Firestore', loadedAt: '', totalRows: inv.length },
+          storeName: meta.storeName ? String(meta.storeName).trim() : DEFAULT_STORE_NAME
+        };
+      } catch (err) {
+        console.warn('No se pudo cargar desde Firestore:', err);
+        return null;
+      }
+    }
+
+    async function saveSnapshotToFirestore(snapshot) {
+      if (!fsReady || !fsDb) return false;
+      if (fsSyncInFlight) {
+        fsPendingSnapshot = snapshot;
+        return false;
+      }
+      fsSyncInFlight = true;
+      try {
+        const slimLogs = (snapshot.loadedConsolidadoFiles || []).map(f => ({ ...f, itemsSnapshot: [] }));
+        await fsDb.collection(FS_COL_META).doc(FS_DOC_CONFIG).set({
+          version: 'v5_firestore',
+          savedAt: snapshot.savedAt || Date.now(),
+          storeName: getCleanStoreName(snapshot.storeName),
+          loadedConsolidadoFiles: slimLogs,
+          lastImportSummary: snapshot.lastImportSummary || null,
+          theoreticalMeta: snapshot.theoreticalMeta || null,
+          skuCount: (snapshot.inventory || []).length
+        }, { merge: true });
+
+        const invList = snapshot.inventory || [];
+        for (let i = 0; i < invList.length; i += 400) {
+          const batch = fsDb.batch();
+          invList.slice(i, i + 400).forEach((item, idx) => {
+            const id = fsDocId(item.codigo || item.barra, 'sku_' + (i + idx) + '_');
+            const ref = fsDb.collection(FS_COL_INV).doc(id);
+            batch.set(ref, item, { merge: true });
+          });
+          await batch.commit();
+        }
+
+        const incList = snapshot.incidents || [];
+        for (let i = 0; i < incList.length; i += 400) {
+          const batch = fsDb.batch();
+          incList.slice(i, i + 400).forEach((inc, idx) => {
+            const id = fsDocId(inc.id, 'inc_' + (i + idx) + '_');
+            const ref = fsDb.collection(FS_COL_INC).doc(id);
+            batch.set(ref, inc, { merge: true });
+          });
+          await batch.commit();
+        }
+        return true;
+      } catch (err) {
+        console.warn('Error sincronizando con Firestore:', err);
+        return false;
+      } finally {
+        fsSyncInFlight = false;
+        if (fsPendingSnapshot) {
+          const next = fsPendingSnapshot;
+          fsPendingSnapshot = null;
+          saveSnapshotToFirestore(next);
+        }
+      }
+    }
+    // =========================================
+
     async function initApp() {
       const emb = readEmbeddedPayload();
       let dbSnap = await idbGetSnapshot();
       if (!dbSnap) {
         dbSnap = readLegacyLocalStorage();
+      }
+      let loadedFromFirestore = false;
+      const fsSnap = await loadSnapshotFromFirestore();
+      if (fsSnap && fsSnap.inventory.length > 0 && (!dbSnap || fsSnap.savedAt >= (Number(dbSnap.savedAt) || 0))) {
+        dbSnap = fsSnap;
+        loadedFromFirestore = true;
       }
 
       let loadedFromEmbedded = false;
@@ -3379,7 +3498,9 @@
       refreshAll();
       await flushAutoSave(false);
 
-      if (loadedFromEmbedded) {
+      if (loadedFromFirestore) {
+        showToast(`Datos cargados desde Firebase Firestore (${inventory.length.toLocaleString('es-VE')} SKUs).`);
+      } else if (loadedFromEmbedded) {
         showToast(`Respaldo HTML cargado (${inventory.length.toLocaleString('es-VE')} SKUs y ${loadedConsolidadoFiles.length} fichas).`);
       }
     }
@@ -3465,9 +3586,15 @@
       }
 
       const savedInLs = saveCompactLocalStorageFallback(snapshot);
+      let savedInFs = false;
+      if (fsReady && fsDb) {
+        savedInFs = await saveSnapshotToFirestore(snapshot);
+      }
 
       if (statusTextEl) {
-        if (savedInIdb) {
+        if (savedInFs) {
+          statusTextEl.textContent = `Firestore + IDB • ${timeStr} (${inventory.length.toLocaleString('es-VE')} SKUs)`;
+        } else if (savedInIdb) {
           statusTextEl.textContent = `Guardado IDB • ${timeStr} (${inventory.length.toLocaleString('es-VE')} SKUs)`;
         } else if (savedInLs) {
           statusTextEl.textContent = `Guardado Local • ${timeStr} (${inventory.length.toLocaleString('es-VE')} SKUs)`;
@@ -5665,36 +5792,6 @@
       e.target.value = '';
     }
 
-    async function exportTSVForSheets() {
-      if (!inventory.length) {
-        showToast('No hay datos para exportar en TSV.');
-        return;
-      }
-      const headers = [
-        'Codigo_Producto Stellar', 'Código de Barra', 'Producto', 'Departamento',
-        'Grupo', 'Sub Grupo', 'Existencia Sistema (Ref.)', 'Almacen', 'Bodega',
-        'Piso Venta', 'Fisico Total', 'Dif. Unid.', 'Merma', 'costo unit ($)', 'Variacion ($)'
-      ];
-      const clean = (v) => String(v ?? '').replace(/\t|\r|\n/g, ' ').trim();
-      const lines = [headers.join('\t')];
-      inventory.forEach(item => {
-        const c = calcRow(item);
-        lines.push([
-          clean(item.codigo), clean(item.barra), clean(item.producto), clean(item.dep),
-          clean(item.grupo), clean(item.subgrupo), c.sistema, c.almacen, c.bodega,
-          c.piso, c.fisico, c.diff, c.merma, c.costo, c.variacionCosto
-        ].join('\t'));
-      });
-      const tsv = lines.join('\r\n');
-      try {
-        await navigator.clipboard.writeText(tsv);
-        showSuccessNotification(`TSV copiado al portapapeles (${inventory.length} SKUs). Pega directo en Google Sheets con Ctrl+V.`);
-      } catch (err) {
-        const blob = new Blob([tsv], { type: 'text/tab-separated-values;charset=utf-8;' });
-        triggerDownload(blob, 'DATA_INFO_TIENDA_GARIBALDI_SHEETS.tsv');
-        showSuccessNotification('Portapapeles restringido: se descargo el archivo .TSV para Google Sheets.');
-      }
-    }
 
     async function handleConsolidadoMultiImport(e) {
       const allFiles = Array.from(e.target.files || []);
