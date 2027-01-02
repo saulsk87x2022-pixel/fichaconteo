@@ -3108,13 +3108,53 @@
       return s.replace(/[\/\\.#$\[\]]/g, '_').slice(0, 140);
     }
 
-    async function loadSnapshotFromFirestore() {
+    async function fsSaveSingleSku(item, fallbackIdx = 0) {
+      if (!fsReady || !fsDb || !item) return false;
+      try {
+        const id = fsDocId(item.codigo || item.barra, 'sku_' + fallbackIdx + '_');
+        await fsDb.collection(FS_COL_INV).doc(id).set(item, { merge: true });
+        return true;
+      } catch (err) {
+        console.warn('Error guardando SKU individual en Firestore:', err);
+        return false;
+      }
+    }
+
+    async function fsSaveMetaOnly(snapshot) {
+      if (!fsReady || !fsDb || !snapshot) return false;
+      try {
+        const slimLogs = (snapshot.loadedConsolidadoFiles || []).map(f => ({ ...f, itemsSnapshot: [] }));
+        await fsDb.collection(FS_COL_META).doc(FS_DOC_CONFIG).set({
+          version: 'v5_firestore',
+          savedAt: snapshot.savedAt || Date.now(),
+          storeName: getCleanStoreName(snapshot.storeName),
+          loadedConsolidadoFiles: slimLogs,
+          lastImportSummary: snapshot.lastImportSummary || null,
+          theoreticalMeta: snapshot.theoreticalMeta || null,
+          skuCount: (snapshot.inventory || []).length
+        }, { merge: true });
+        return true;
+      } catch (err) {
+        console.warn('Error guardando metadata en Firestore:', err);
+        return false;
+      }
+    }
+
+    async function loadSnapshotFromFirestore(localSavedAt = 0, localHasData = false) {
       if (!fsReady || !fsDb) return null;
       try {
         const metaDoc = await fsDb.collection(FS_COL_META).doc(FS_DOC_CONFIG).get();
-        const invSnap = await fsDb.collection(FS_COL_INV).get();
-        const incSnap = await fsDb.collection(FS_COL_INC).get();
         const meta = metaDoc.exists ? (metaDoc.data() || {}) : {};
+        const remoteSavedAt = Number(meta.savedAt) || 0;
+        // Optimización: si local ya tiene datos y la nube no es más reciente, no descargar miles de docs
+        if (localHasData && remoteSavedAt > 0 && remoteSavedAt <= localSavedAt) {
+          return { skippedBecauseUpToDate: true, savedAt: remoteSavedAt };
+        }
+        // Descargar inventario e incidencias EN PARALELO en lugar de secuencial
+        const [invSnap, incSnap] = await Promise.all([
+          fsDb.collection(FS_COL_INV).get(),
+          fsDb.collection(FS_COL_INC).get()
+        ]);
         const inv = invSnap.docs.map(d => {
           const item = d.data() || {};
           const norm = normalizeStellarHierarchy(item.dep, item.grupo);
@@ -3124,7 +3164,7 @@
         if (!metaDoc.exists && inv.length === 0 && inc.length === 0) return null;
         return {
           version: 'v5_firestore',
-          savedAt: Number(meta.savedAt) || 0,
+          savedAt: remoteSavedAt,
           inventory: inv,
           incidents: inc,
           loadedConsolidadoFiles: Array.isArray(meta.loadedConsolidadoFiles) ? meta.loadedConsolidadoFiles : [],
@@ -3228,12 +3268,6 @@
       if (!dbSnap) {
         dbSnap = readLegacyLocalStorage();
       }
-      let loadedFromFirestore = false;
-      const fsSnap = await loadSnapshotFromFirestore();
-      if (fsSnap && fsSnap.inventory.length > 0 && (!dbSnap || fsSnap.savedAt >= (Number(dbSnap.savedAt) || 0))) {
-        dbSnap = fsSnap;
-        loadedFromFirestore = true;
-      }
 
       let loadedFromEmbedded = false;
       if (!dbSnap) {
@@ -3255,14 +3289,42 @@
       populateFilterDropdowns();
       updateSkuDatalist();
       applyStoreNameToUI();
-      refreshAll();
-      await flushAutoSave(false);
+      // Renderizado INMEDIATO desde caché local (Stale-While-Revalidate)
+      refreshAll(true);
 
-      if (loadedFromFirestore) {
-        showToast(`Datos cargados desde Firebase Firestore (${inventory.length.toLocaleString('es-VE')} SKUs).`);
-      } else if (loadedFromEmbedded) {
+      const statusTextEl = document.getElementById('saveStatusText');
+      if (loadedFromEmbedded) {
         showToast(`Respaldo HTML cargado (${inventory.length.toLocaleString('es-VE')} SKUs y ${loadedConsolidadoFiles.length} fichas).`);
       }
+
+      // Sincronización en SEGUNDO PLANO con Firestore (sin re-subir el catálogo al abrir)
+      const localSavedAt = Number(dbSnap && dbSnap.savedAt) || Number(emb && emb.savedAt) || 0;
+      const localHasData = inventory.length > 0;
+      if (statusTextEl && fsReady && fsDb) {
+        statusTextEl.textContent = `Verificando nube... (${inventory.length.toLocaleString('es-VE')} SKUs)`;
+      }
+      loadSnapshotFromFirestore(localSavedAt, localHasData).then(async fsSnap => {
+        if (!fsSnap) {
+          if (statusTextEl) statusTextEl.textContent = `Listo local (${inventory.length.toLocaleString('es-VE')} SKUs)`;
+          return;
+        }
+        if (fsSnap.skippedBecauseUpToDate) {
+          if (statusTextEl) statusTextEl.textContent = `Al día • Firestore + IDB (${inventory.length.toLocaleString('es-VE')} SKUs)`;
+          return;
+        }
+        if (fsSnap.inventory.length > 0 && (!localHasData || fsSnap.savedAt > localSavedAt)) {
+          applyStateSnapshot(fsSnap);
+          populateFilterDropdowns();
+          updateSkuDatalist();
+          applyStoreNameToUI();
+          refreshAll(true);
+          try { await idbPutSnapshot(buildCurrentSnapshot()); } catch (e) {}
+          if (statusTextEl) statusTextEl.textContent = `Sincronizado • Firestore (${inventory.length.toLocaleString('es-VE')} SKUs)`;
+          showToast(`Datos actualizados desde Firebase Firestore (${inventory.length.toLocaleString('es-VE')} SKUs).`);
+        } else {
+          if (statusTextEl) statusTextEl.textContent = `Listo • IDB (${inventory.length.toLocaleString('es-VE')} SKUs)`;
+        }
+      });
     }
 
     function loadEmbeddedData(loadInv = true, loadInc = true, loadFiles = true) {
@@ -3323,7 +3385,7 @@
       }
     }
 
-    async function flushAutoSave(showNotification = false, customMsg = '') {
+    async function flushAutoSave(showNotification = false, customMsg = '', skipFullFsUpload = false) {
       const timeStr = new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       const statusTextEl = document.getElementById('saveStatusText');
       const snapshot = buildCurrentSnapshot();
@@ -3348,7 +3410,11 @@
       const savedInLs = saveCompactLocalStorageFallback(snapshot);
       let savedInFs = false;
       if (fsReady && fsDb) {
-        savedInFs = await saveSnapshotToFirestore(snapshot);
+        if (skipFullFsUpload) {
+          savedInFs = await fsSaveMetaOnly(snapshot);
+        } else {
+          savedInFs = await saveSnapshotToFirestore(snapshot);
+        }
       }
 
       if (statusTextEl) {
@@ -3819,15 +3885,19 @@
       return svg;
     }
 
-    function refreshAll() {
+    function refreshAll(forceAll = false) {
       const summary = computeSummary();
       renderDashboard(summary);
-      renderAuditTable();
-      renderDeptTable(summary);
-      renderShrinkageTable(summary);
-      renderIncidentsTab();
-      renderExecutiveReport(summary);
-      renderProgressSummary(summary);
+      const isVisible = (id) => {
+        const el = document.getElementById(id);
+        return el && (el.classList.contains('active') || el.style.display === 'block');
+      };
+      if (forceAll || isVisible('tab-auditoria') || isVisible('auditoria')) renderAuditTable();
+      if (forceAll || isVisible('tab-departamentos') || isVisible('departamentos')) renderDeptTable(summary);
+      if (forceAll || isVisible('tab-mermas') || isVisible('mermas')) renderShrinkageTable(summary);
+      if (forceAll || isVisible('tab-incidencias') || isVisible('incidencias')) renderIncidentsTab();
+      if (forceAll || isVisible('tab-informe') || isVisible('informe')) renderExecutiveReport(summary);
+      if (forceAll || isVisible('tab-progreso') || isVisible('progreso')) renderProgressSummary(summary);
     }
 
     function renderDashboard(s) {
@@ -4775,7 +4845,9 @@
       if (['almacen', 'bodega', 'piso', 'merma'].includes(field)) {
         inventory[idx].sincerado = true;
       }
-      autoSave(false);
+      // Escritura incremental: sube SOLO este SKU a Firestore sin re-subir todo el catálogo
+      fsSaveSingleSku(inventory[idx], idx);
+      flushAutoSave(false, '', true);
       refreshAll();
     }
 
@@ -4785,7 +4857,7 @@
       if (removed && (removed.codigo || removed.barra)) {
         fsDeleteDoc(FS_COL_INV, removed.codigo || removed.barra);
       }
-      autoSave(true, 'Producto eliminado.');
+      flushAutoSave(true, 'Producto eliminado.', true);
       populateFilterDropdowns();
       updateSkuDatalist();
       refreshAll();
