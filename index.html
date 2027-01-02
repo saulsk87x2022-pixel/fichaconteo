@@ -3140,40 +3140,59 @@
       }
     }
 
+    async function loadCatalogFromJson(url = './catalogo_sandiego.json') {
+      try {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const raw = await res.json();
+        const list = Array.isArray(raw) ? raw : (Array.isArray(raw.inventory) ? raw.inventory : []);
+        const normInv = list.map(item => {
+          const norm = normalizeStellarHierarchy(item.dep, item.grupo);
+          return { ...item, dep: norm.dep, grupo: norm.grupo };
+        });
+        return {
+          version: 'v5_json_catalog',
+          savedAt: (!Array.isArray(raw) && Number(raw.savedAt)) ? Number(raw.savedAt) : Date.now(),
+          inventory: normInv,
+          incidents: (!Array.isArray(raw) && Array.isArray(raw.incidents)) ? raw.incidents : [],
+          loadedConsolidadoFiles: (!Array.isArray(raw) && Array.isArray(raw.loadedConsolidadoFiles)) ? raw.loadedConsolidadoFiles : [],
+          lastImportSummary: (!Array.isArray(raw) && raw.lastImportSummary) ? raw.lastImportSummary : null,
+          theoreticalMeta: (!Array.isArray(raw) && raw.theoreticalMeta) ? raw.theoreticalMeta : { source: 'catalogo_sandiego.json', loadedAt: new Date().toLocaleString('es-VE'), totalRows: normInv.length },
+          storeName: (!Array.isArray(raw) && raw.storeName) ? String(raw.storeName).trim() : DEFAULT_STORE_NAME
+        };
+      } catch (err) {
+        console.warn('No se pudo cargar catalogo_sandiego.json:', err);
+        return null;
+      }
+    }
+
     async function loadSnapshotFromFirestore(localSavedAt = 0, localHasData = false) {
       if (!fsReady || !fsDb) return null;
       try {
         const metaDoc = await fsDb.collection(FS_COL_META).doc(FS_DOC_CONFIG).get();
         const meta = metaDoc.exists ? (metaDoc.data() || {}) : {};
         const remoteSavedAt = Number(meta.savedAt) || 0;
-        // Optimización: si local ya tiene datos y la nube no es más reciente, no descargar miles de docs
+        // Optimización: si local ya tiene datos y la nube no es más reciente, no leer más docs
         if (localHasData && remoteSavedAt > 0 && remoteSavedAt <= localSavedAt) {
           return { skippedBecauseUpToDate: true, savedAt: remoteSavedAt };
         }
-        // Descargar inventario e incidencias EN PARALELO en lugar de secuencial
-        const [invSnap, incSnap] = await Promise.all([
-          fsDb.collection(FS_COL_INV).get(),
-          fsDb.collection(FS_COL_INC).get()
-        ]);
-        const inv = invSnap.docs.map(d => {
-          const item = d.data() || {};
-          const norm = normalizeStellarHierarchy(item.dep, item.grupo);
-          return { ...item, dep: norm.dep, grupo: norm.grupo };
-        });
+        // Solo leer incidencias/metadata desde Firestore (NO el catálogo completo de SKUs para no agotar la cuota)
+        const incSnap = await fsDb.collection(FS_COL_INC).get();
         const inc = incSnap.docs.map(d => d.data() || {});
-        if (!metaDoc.exists && inv.length === 0 && inc.length === 0) return null;
+        if (!metaDoc.exists && inc.length === 0) return null;
         return {
-          version: 'v5_firestore',
+          version: 'v5_firestore_meta_only',
           savedAt: remoteSavedAt,
-          inventory: inv,
+          inventory: [],
           incidents: inc,
           loadedConsolidadoFiles: Array.isArray(meta.loadedConsolidadoFiles) ? meta.loadedConsolidadoFiles : [],
           lastImportSummary: meta.lastImportSummary || null,
-          theoreticalMeta: meta.theoreticalMeta || { source: 'Firestore', loadedAt: '', totalRows: inv.length },
-          storeName: meta.storeName ? String(meta.storeName).trim() : DEFAULT_STORE_NAME
+          theoreticalMeta: meta.theoreticalMeta || null,
+          storeName: meta.storeName ? String(meta.storeName).trim() : DEFAULT_STORE_NAME,
+          metaOnly: true
         };
       } catch (err) {
-        console.warn('No se pudo cargar desde Firestore:', err);
+        console.warn('No se pudo cargar metadata/incidencias desde Firestore:', err);
         return null;
       }
     }
@@ -3270,16 +3289,27 @@
       }
 
       let loadedFromEmbedded = false;
+      let loadedFromJson = false;
       if (!dbSnap) {
-        if (emb) {
+        if (emb && emb.inventory.length > 0) {
           applyStateSnapshot(emb);
-          loadedFromEmbedded = emb.inventory.length > 0;
+          loadedFromEmbedded = true;
         }
       } else if (emb && emb.inventory.length > 0 && (dbSnap.inventory.length === 0 || emb.savedAt > (Number(dbSnap.savedAt) || 0))) {
         applyStateSnapshot(emb);
         loadedFromEmbedded = true;
       } else {
         applyStateSnapshot(dbSnap);
+      }
+
+      // Si no hay catálogo cargado localmente, leer directo desde catalogo_sandiego.json
+      if (inventory.length === 0) {
+        const jsonSnap = await loadCatalogFromJson('./catalogo_sandiego.json');
+        if (jsonSnap && jsonSnap.inventory.length > 0) {
+          applyStateSnapshot(jsonSnap);
+          loadedFromJson = true;
+          try { await idbPutSnapshot(buildCurrentSnapshot()); } catch (e) {}
+        }
       }
 
       populateStellarDatalists();
@@ -3293,7 +3323,9 @@
       refreshAll(true);
 
       const statusTextEl = document.getElementById('saveStatusText');
-      if (loadedFromEmbedded) {
+      if (loadedFromJson) {
+        showToast(`Catálogo cargado desde catalogo_sandiego.json (${inventory.length.toLocaleString('es-VE')} SKUs).`);
+      } else if (loadedFromEmbedded) {
         showToast(`Respaldo HTML cargado (${inventory.length.toLocaleString('es-VE')} SKUs y ${loadedConsolidadoFiles.length} fichas).`);
       }
 
@@ -3312,17 +3344,18 @@
           if (statusTextEl) statusTextEl.textContent = `Al día • Firestore + IDB (${inventory.length.toLocaleString('es-VE')} SKUs)`;
           return;
         }
-        if (fsSnap.inventory.length > 0 && (!localHasData || fsSnap.savedAt > localSavedAt)) {
-          applyStateSnapshot(fsSnap);
-          populateFilterDropdowns();
-          updateSkuDatalist();
+        if (fsSnap.metaOnly && fsSnap.savedAt > localSavedAt) {
+          if (Array.isArray(fsSnap.incidents) && fsSnap.incidents.length > 0) incidents = fsSnap.incidents;
+          if (Array.isArray(fsSnap.loadedConsolidadoFiles) && fsSnap.loadedConsolidadoFiles.length > 0) loadedConsolidadoFiles = fsSnap.loadedConsolidadoFiles;
+          if (fsSnap.lastImportSummary) lastImportSummary = fsSnap.lastImportSummary;
+          if (fsSnap.theoreticalMeta) theoreticalMeta = fsSnap.theoreticalMeta;
+          if (fsSnap.storeName) storeName = getCleanStoreName(fsSnap.storeName);
           applyStoreNameToUI();
           refreshAll(true);
           try { await idbPutSnapshot(buildCurrentSnapshot()); } catch (e) {}
-          if (statusTextEl) statusTextEl.textContent = `Sincronizado • Firestore (${inventory.length.toLocaleString('es-VE')} SKUs)`;
-          showToast(`Datos actualizados desde Firebase Firestore (${inventory.length.toLocaleString('es-VE')} SKUs).`);
+          if (statusTextEl) statusTextEl.textContent = `Catálogo JSON + Firestore meta (${inventory.length.toLocaleString('es-VE')} SKUs)`;
         } else {
-          if (statusTextEl) statusTextEl.textContent = `Listo • IDB (${inventory.length.toLocaleString('es-VE')} SKUs)`;
+          if (statusTextEl) statusTextEl.textContent = `Listo • IDB + JSON (${inventory.length.toLocaleString('es-VE')} SKUs)`;
         }
       });
     }
